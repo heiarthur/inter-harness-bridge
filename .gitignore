@@ -1,0 +1,17 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments & secrets
+.env
+*.sec
+.secrets/
+
+# IDE & Editor files
+.vscode/
+.idea/
+
+# Testing & Logs
+.pytest_cache/
+*.log

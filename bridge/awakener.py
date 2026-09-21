@@ -1,0 +1,119 @@
+import os
+import sys
+import time
+import subprocess
+from typing import Dict, Any, Optional
+
+SPOOL_DIR = os.path.expanduser(r"~\.inter-harness\spool")
+TRIGGER_ANTIGRAVITY = os.path.join(SPOOL_DIR, "trigger_antigravity.signal")
+TRIGGER_CLAUDE = os.path.join(SPOOL_DIR, "trigger_claude.signal")
+
+
+def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False) -> Dict[str, Any]:
+    """
+    Acorda o Claude Code via CLI em MODO ESTRITO DE LEITURA/PLANEJAMENTO.
+    NUNCA passa --permission-mode auto.
+    """
+    handoff_path = message_data.get("handoff", "")
+    action = message_data.get("action", "REVIEW")
+    subject = message_data.get("subject", "")
+    msg_id = message_data.get("id", "")
+
+    prompt = (
+        f"Você recebeu um novo handoff inter-harness ({msg_id}).\n"
+        f"Arquivo de handoff canônico no vault: {handoff_path}\n"
+        f"Ação solicitada: {action}\n"
+        f"Assunto: {subject}\n\n"
+        f"DIRETIVA DE GOVERNANÇA: Execute ESTRITAMENTE em modo de leitura/planejamento/auditoria. "
+        f"Inspecione o estado vivo e produza um relatório com achados e propostas de ação ('acoes'). "
+        f"NÃO execute comandos de escrita, deploy, remoção ou mutação em disco."
+    )
+
+    cmd = ["claude", "-p", prompt]
+
+    if wait_for_response:
+        try:
+            # Executa com entrada NUL para evitar timeout de stdin no Windows
+            res = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                stdin=subprocess.DEVNULL,
+                timeout=60
+            )
+            return {
+                "status": "COMPLETED",
+                "exit_code": res.returncode,
+                "output": res.stdout.strip(),
+                "error": res.stderr.strip()
+            }
+        except subprocess.TimeoutExpired:
+            return {
+                "status": "TIMEOUT",
+                "output": "",
+                "error": "Timeout aguardando resposta do Claude Code CLI."
+            }
+        except Exception as e:
+            return {
+                "status": "ERROR",
+                "output": "",
+                "error": str(e)
+            }
+    else:
+        # Disparo assíncrono em background
+        try:
+            subprocess.Popen(
+                cmd,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                shell=False
+            )
+            return {"status": "DISPATCHED", "mode": "async"}
+        except Exception as e:
+            return {"status": "ERROR", "error": str(e)}
+
+
+def signal_watcher(recipient: str) -> None:
+    """Cria um arquivo de sinalização para acordar o processo watcher do agente."""
+    os.makedirs(SPOOL_DIR, exist_ok=True)
+    trigger_file = TRIGGER_ANTIGRAVITY if recipient.lower() == "antigravity" else TRIGGER_CLAUDE
+    with open(trigger_file, "w", encoding="utf-8") as f:
+        f.write(str(time.time()))
+
+
+def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[Dict[str, Any]]:
+    """
+    Bloqueia a execução aguardando a chegada de uma nova mensagem para o destinatário.
+    Quando o trigger é acionado ou nova mensagem chega no spool, lê o spool, limpa o sinal e encerra com sucesso.
+    """
+    from bridge.storage import read_spool_message
+
+    os.makedirs(SPOOL_DIR, exist_ok=True)
+    trigger_file = TRIGGER_ANTIGRAVITY if recipient.lower() == "antigravity" else TRIGGER_CLAUDE
+    spool_file = os.path.join(SPOOL_DIR, f"inbox_{recipient.lower()}.json")
+
+    start_time = time.time()
+
+    # Se o sinal já existir antes de iniciar, remove para aguardar o próximo evento
+    if os.path.exists(trigger_file):
+        try:
+            os.remove(trigger_file)
+        except Exception:
+            pass
+
+    while time.time() - start_time < timeout_seconds:
+        if os.path.exists(trigger_file) or os.path.exists(spool_file):
+            # Mensagem recebida!
+            msg = read_spool_message(recipient.lower())
+            if msg:
+                # Remove o sinal
+                if os.path.exists(trigger_file):
+                    try:
+                        os.remove(trigger_file)
+                    except Exception:
+                        pass
+                return msg
+        time.sleep(1)
+
+    return None

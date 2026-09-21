@@ -55,7 +55,7 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
                 text=True,
                 encoding="utf-8",
                 errors="replace",
-                timeout=120
+                timeout=300
             )
             return {
                 "status": "COMPLETED",

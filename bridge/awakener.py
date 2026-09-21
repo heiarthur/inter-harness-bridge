@@ -29,7 +29,13 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
         f"NÃO execute comandos de escrita, deploy, remoção ou mutação em disco."
     )
 
-    cmd = ["claude", "-p", prompt]
+    import shutil
+    claude_bin = shutil.which("claude") or "claude"
+    # No Windows, claude é um script .CMD gerado pelo npm, necessitando de cmd.exe /c
+    if os.name == "nt":
+        cmd = ["cmd.exe", "/c", claude_bin, "-p", prompt]
+    else:
+        cmd = [claude_bin, "-p", prompt]
 
     if wait_for_response:
         try:
@@ -103,7 +109,16 @@ def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[D
             pass
 
     while time.time() - start_time < timeout_seconds:
-        if os.path.exists(trigger_file) or os.path.exists(spool_file):
+        has_trigger = os.path.exists(trigger_file)
+        has_new_spool = False
+        if os.path.exists(spool_file):
+            try:
+                # Considera se o arquivo de spool foi modificado após o início da vigília
+                has_new_spool = os.path.getmtime(spool_file) >= (start_time - 0.1)
+            except Exception:
+                pass
+
+        if has_trigger or has_new_spool:
             # Mensagem recebida!
             msg = read_spool_message(recipient.lower())
             if msg:
@@ -114,6 +129,6 @@ def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[D
                     except Exception:
                         pass
                 return msg
-        time.sleep(1)
+        time.sleep(0.5)
 
     return None

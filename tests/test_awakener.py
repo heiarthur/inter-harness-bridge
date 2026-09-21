@@ -8,6 +8,19 @@ from bridge.schema import generate_message_id, SCHEMA_VERSION
 
 
 class TestAwakener(unittest.TestCase):
+    def setUp(self):
+        from bridge.storage import SPOOL_DIR
+        for fname in ("inbox_test_target.json", "trigger_test_target.signal"):
+            p = os.path.join(SPOOL_DIR, fname)
+            if os.path.exists(p):
+                try:
+                    os.remove(p)
+                except Exception:
+                    pass
+
+    def tearDown(self):
+        self.setUp()
+
     def test_signal_and_watch(self):
         msg_id = generate_message_id()
         payload = {

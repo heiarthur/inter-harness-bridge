@@ -29,23 +29,33 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
         f"NÃO execute comandos de escrita, deploy, remoção ou mutação em disco."
     )
 
+    from bridge.storage import INBOX_DIR, SPOOL_DIR
+
+    add_dirs = []
+    if os.path.exists(INBOX_DIR):
+        add_dirs.extend(["--add-dir", INBOX_DIR])
+    if os.path.exists(SPOOL_DIR):
+        add_dirs.extend(["--add-dir", SPOOL_DIR])
+
     import shutil
-    claude_bin = shutil.which("claude") or "claude"
-    # No Windows, claude é um script .CMD gerado pelo npm, necessitando de cmd.exe /c
     if os.name == "nt":
-        cmd = ["cmd.exe", "/c", claude_bin, "-p", prompt]
+        claude_bin = shutil.which("claude.cmd") or shutil.which("claude") or "claude.cmd"
     else:
-        cmd = [claude_bin, "-p", prompt]
+        claude_bin = shutil.which("claude") or "claude"
+
+    # Não passa o prompt como argumento de linha de comando para evitar truncamento por newlines no Windows
+    cmd = [claude_bin, "-p"] + add_dirs
 
     if wait_for_response:
         try:
-            # Executa com entrada NUL para evitar timeout de stdin no Windows
             res = subprocess.run(
                 cmd,
+                input=prompt,
                 capture_output=True,
                 text=True,
-                stdin=subprocess.DEVNULL,
-                timeout=60
+                encoding="utf-8",
+                errors="replace",
+                timeout=120
             )
             return {
                 "status": "COMPLETED",
@@ -66,15 +76,18 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
                 "error": str(e)
             }
     else:
-        # Disparo assíncrono em background
+        # Disparo assíncrono em background via stdin
         try:
-            subprocess.Popen(
+            p = subprocess.Popen(
                 cmd,
-                stdin=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
+                text=True,
+                encoding="utf-8",
                 shell=False
             )
+            p.communicate(input=prompt)
             return {"status": "DISPATCHED", "mode": "async"}
         except Exception as e:
             return {"status": "ERROR", "error": str(e)}

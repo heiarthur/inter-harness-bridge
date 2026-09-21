@@ -224,6 +224,14 @@ def cmd_approve(args: argparse.Namespace) -> int:
 
 
 def main() -> None:
+    try:
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
+
     parser = argparse.ArgumentParser(description="Inter-Harness Communication Bridge CLI (inter-harness/1)")
     subparsers = parser.add_subparsers(dest="command", required=True)
 

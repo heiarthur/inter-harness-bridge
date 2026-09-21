@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "inter-harness-bridge"
+version = "1.0.0"
+description = "Inter-Harness Communication Bridge (Antigravity <-> Claude Code <-> External) under inter-harness/1 protocol"
+authors = [
+    { name = "Arthur", email = "arthur@automatu.com.br" }
+]
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+bridge = "bridge.cli:main"
+comunique-claude = "bridge.cli:main"
+comunique-antigravity = "bridge.cli:main"

@@ -5,7 +5,7 @@ import urllib.parse
 import subprocess
 from typing import Dict, Any, Optional
 
-ARTHUR_TELEGRAM_CHAT_ID = "8120954626"
+DEFAULT_ARTHUR_CHAT_ID = "8120954626"
 
 
 def play_audio_chime() -> None:
@@ -18,24 +18,28 @@ def play_audio_chime() -> None:
 
 
 def show_desktop_toast(title: str, message: str) -> None:
-    """Exibe uma notificação nativa no Windows usando PowerShell."""
-    # Escapa aspas para injeção segura no script PowerShell
-    safe_title = title.replace('"', '`"')
-    safe_message = message.replace('"', '`"')
-
-    ps_code = f"""
+    """
+    Exibe uma notificação nativa no Windows usando PowerShell.
+    Imune a injeções de comando PowerShell $(...) passando valores via variáveis de ambiente do processo.
+    """
+    ps_code = """
     [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null
     $template = [Windows.UI.Notifications.ToastNotificationManager]::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
     $textNodes = $template.GetElementsByTagName("text")
-    $textNodes.Item(0).AppendChild($template.CreateTextNode("{safe_title}")) | Out-Null
-    $textNodes.Item(1).AppendChild($template.CreateTextNode("{safe_message}")) | Out-Null
+    $textNodes.Item(0).AppendChild($template.CreateTextNode($env:BRIDGE_TOAST_TITLE)) | Out-Null
+    $textNodes.Item(1).AppendChild($template.CreateTextNode($env:BRIDGE_TOAST_BODY)) | Out-Null
     $toast = [Windows.UI.Notifications.ToastNotification]::new($template)
     [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier("Inter-Harness Bridge").Show($toast)
     """
 
+    custom_env = os.environ.copy()
+    custom_env["BRIDGE_TOAST_TITLE"] = str(title)
+    custom_env["BRIDGE_TOAST_BODY"] = str(message)
+
     try:
         subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_code],
+            env=custom_env,
             capture_output=True,
             timeout=5
         )
@@ -74,6 +78,8 @@ def send_telegram_push(message_data: Dict[str, Any]) -> bool:
     if not token:
         return False
 
+    chat_id = os.environ.get("TELEGRAM_ARTHUR_CHAT_ID", DEFAULT_ARTHUR_CHAT_ID)
+
     sender = message_data.get("from", {}).get("agent", "agente")
     recipient = message_data.get("to", {}).get("agent", "agente")
     action = message_data.get("action", "INFO")
@@ -94,7 +100,7 @@ def send_telegram_push(message_data: Dict[str, Any]) -> bool:
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
-        "chat_id": ARTHUR_TELEGRAM_CHAT_ID,
+        "chat_id": chat_id,
         "text": text,
         "parse_mode": "HTML",
         "disable_web_page_preview": True

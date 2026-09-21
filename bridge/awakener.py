@@ -4,38 +4,45 @@ import time
 import subprocess
 from typing import Dict, Any, Optional
 
-SPOOL_DIR = os.path.expanduser(r"~\.inter-harness\spool")
-TRIGGER_ANTIGRAVITY = os.path.join(SPOOL_DIR, "trigger_antigravity.signal")
-TRIGGER_CLAUDE = os.path.join(SPOOL_DIR, "trigger_claude.signal")
+from bridge.storage import get_spool_dir, get_inbox_dir, read_spool_message
+
+def get_trigger_file(recipient: str) -> str:
+    spool_dir = get_spool_dir()
+    fname = "trigger_antigravity.signal" if recipient.lower() == "antigravity" else "trigger_claude.signal"
+    return os.path.join(spool_dir, fname)
 
 
 def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False) -> Dict[str, Any]:
     """
     Acorda o Claude Code via CLI em MODO ESTRITO DE LEITURA/PLANEJAMENTO.
-    NUNCA passa --permission-mode auto.
+    Mecanicamente restrito com --permission-mode plan.
     """
     handoff_path = message_data.get("handoff", "")
     action = message_data.get("action", "REVIEW")
     subject = message_data.get("subject", "")
     msg_id = message_data.get("id", "")
+    current_depth = message_data.get("depth", 0)
 
     prompt = (
         f"Você recebeu um novo handoff inter-harness ({msg_id}).\n"
         f"Arquivo de handoff canônico no vault: {handoff_path}\n"
         f"Ação solicitada: {action}\n"
-        f"Assunto: {subject}\n\n"
+        f"Assunto: {subject}\n"
+        f"Profundidade: depth={current_depth}\n\n"
         f"DIRETIVA DE GOVERNANÇA: Execute ESTRITAMENTE em modo de leitura/planejamento/auditoria. "
         f"Inspecione o estado vivo e produza um relatório com achados e propostas de ação ('acoes'). "
-        f"NÃO execute comandos de escrita, deploy, remoção ou mutação em disco."
+        f"NÃO execute comandos de escrita, deploy, remoção ou mutação em disco. "
+        f"Se responder via bridge send automaticamente, passe obrigatoriamente --depth {current_depth + 1} e --auto."
     )
 
-    from bridge.storage import INBOX_DIR, SPOOL_DIR
+    inbox_dir = get_inbox_dir()
+    spool_dir = get_spool_dir()
 
     add_dirs = []
-    if os.path.exists(INBOX_DIR):
-        add_dirs.extend(["--add-dir", INBOX_DIR])
-    if os.path.exists(SPOOL_DIR):
-        add_dirs.extend(["--add-dir", SPOOL_DIR])
+    if os.path.exists(inbox_dir):
+        add_dirs.extend(["--add-dir", inbox_dir])
+    if os.path.exists(spool_dir):
+        add_dirs.extend(["--add-dir", spool_dir])
 
     import shutil
     if os.name == "nt":
@@ -43,8 +50,8 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
     else:
         claude_bin = shutil.which("claude") or "claude"
 
-    # Não passa o prompt como argumento de linha de comando para evitar truncamento por newlines no Windows
-    cmd = [claude_bin, "-p"] + add_dirs
+    # G1: Restrição MECÂNICA de governança com --permission-mode plan
+    cmd = [claude_bin, "-p", "--permission-mode", "plan"] + add_dirs
 
     if wait_for_response:
         try:
@@ -76,18 +83,21 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
                 "error": str(e)
             }
     else:
-        # Disparo assíncrono em background via stdin
+        # R2: Disparo assíncrono desacoplado via arquivo de stdin temporário
         try:
-            p = subprocess.Popen(
+            os.makedirs(spool_dir, exist_ok=True)
+            prompt_file = os.path.join(spool_dir, f"prompt_{msg_id}.txt")
+            with open(prompt_file, "w", encoding="utf-8") as pf:
+                pf.write(prompt)
+
+            f_in = open(prompt_file, "r", encoding="utf-8")
+            subprocess.Popen(
                 cmd,
-                stdin=subprocess.PIPE,
+                stdin=f_in,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
                 shell=False
             )
-            p.communicate(input=prompt)
             return {"status": "DISPATCHED", "mode": "async"}
         except Exception as e:
             return {"status": "ERROR", "error": str(e)}
@@ -95,8 +105,9 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
 
 def signal_watcher(recipient: str) -> None:
     """Cria um arquivo de sinalização para acordar o processo watcher do agente."""
-    os.makedirs(SPOOL_DIR, exist_ok=True)
-    trigger_file = TRIGGER_ANTIGRAVITY if recipient.lower() == "antigravity" else TRIGGER_CLAUDE
+    spool_dir = get_spool_dir()
+    os.makedirs(spool_dir, exist_ok=True)
+    trigger_file = get_trigger_file(recipient)
     with open(trigger_file, "w", encoding="utf-8") as f:
         f.write(str(time.time()))
 
@@ -104,13 +115,13 @@ def signal_watcher(recipient: str) -> None:
 def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[Dict[str, Any]]:
     """
     Bloqueia a execução aguardando a chegada de uma nova mensagem para o destinatário.
-    Quando o trigger é acionado ou nova mensagem chega no spool, lê o spool, limpa o sinal e encerra com sucesso.
+    Quando o trigger é acionado ou nova mensagem chega no spool, consome o spool, limpa o sinal e encerra com sucesso.
     """
-    from bridge.storage import read_spool_message
-
-    os.makedirs(SPOOL_DIR, exist_ok=True)
-    trigger_file = TRIGGER_ANTIGRAVITY if recipient.lower() == "antigravity" else TRIGGER_CLAUDE
-    spool_file = os.path.join(SPOOL_DIR, f"inbox_{recipient.lower()}.json")
+    spool_dir = get_spool_dir()
+    os.makedirs(spool_dir, exist_ok=True)
+    trigger_file = get_trigger_file(recipient)
+    inbox_folder = os.path.join(spool_dir, f"inbox_{recipient.lower()}")
+    mirror_file = os.path.join(spool_dir, f"inbox_{recipient.lower()}.json")
 
     start_time = time.time()
 
@@ -123,17 +134,17 @@ def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[D
 
     while time.time() - start_time < timeout_seconds:
         has_trigger = os.path.exists(trigger_file)
-        has_new_spool = False
-        if os.path.exists(spool_file):
+        has_folder_msg = os.path.exists(inbox_folder) and bool(os.listdir(inbox_folder))
+        has_new_mirror = False
+        if os.path.exists(mirror_file):
             try:
-                # Considera se o arquivo de spool foi modificado após o início da vigília
-                has_new_spool = os.path.getmtime(spool_file) >= (start_time - 0.1)
+                has_new_mirror = os.path.getmtime(mirror_file) >= (start_time - 0.1)
             except Exception:
                 pass
 
-        if has_trigger or has_new_spool:
-            # Mensagem recebida!
-            msg = read_spool_message(recipient.lower())
+        if has_trigger or has_folder_msg or has_new_mirror:
+            # Mensagem recebida! Consome com clear=True para não deixar pendente
+            msg = read_spool_message(recipient.lower(), clear=True, skip_expired=True)
             if msg:
                 # Remove o sinal
                 if os.path.exists(trigger_file):

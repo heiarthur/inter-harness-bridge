@@ -65,8 +65,11 @@ def validate_message(data: Dict[str, Any]) -> None:
         if not isinstance(part_data, dict):
             raise ValidationError(f"Campo '{participant}' deve ser um objeto com agent, org e machine.")
         for field in ("agent", "org", "machine"):
-            if not part_data.get(field) or not isinstance(part_data[field], str):
+            val = part_data.get(field)
+            if not val or not isinstance(val, str):
                 raise ValidationError(f"Campo '{participant}.{field}' é obrigatório e deve ser string.")
+            if field == "agent" and not re.match(r"^[a-zA-Z0-9_\-\.]+$", val):
+                raise ValidationError(f"Identificador de agente inválido em '{participant}.agent': '{val}'.")
 
     action = data.get("action")
     if action not in VALID_ACTIONS:

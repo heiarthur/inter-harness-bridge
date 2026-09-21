@@ -1,24 +1,48 @@
 import os
+import glob
 import json
 from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 
+from bridge.schema import is_expired
+
 VAULT_PRIMARY = r"C:\Users\arthu\Obsidian Vault\Art2Brain"
 VAULT_JUNCTION = r"C:\Users\arthu\Vault\Art2Brain"
 
-VAULT_ROOT = VAULT_PRIMARY if os.path.exists(VAULT_PRIMARY) else VAULT_JUNCTION
-INBOX_DIR = os.path.join(VAULT_ROOT, "00 - Inbox")
-INBOX_INDEX_FILE = os.path.join(INBOX_DIR, "Inbox.md")
+def get_vault_root() -> str:
+    env_v = os.environ.get("INTER_HARNESS_VAULT_DIR")
+    if env_v:
+        return env_v
+    return VAULT_PRIMARY if os.path.exists(VAULT_PRIMARY) else VAULT_JUNCTION
 
-SPOOL_DIR = os.path.expanduser(r"~\.inter-harness\spool")
-ARCHIVE_DIR = os.path.join(SPOOL_DIR, "archive")
+def get_inbox_dir() -> str:
+    return os.path.join(get_vault_root(), "00 - Inbox")
+
+def get_inbox_index_file() -> str:
+    return os.path.join(get_inbox_dir(), "Inbox.md")
+
+def get_spool_dir() -> str:
+    env_s = os.environ.get("INTER_HARNESS_SPOOL_DIR")
+    if env_s:
+        return env_s
+    return os.path.expanduser(r"~\.inter-harness\spool")
+
+def get_archive_dir() -> str:
+    return os.path.join(get_spool_dir(), "archive")
+
+# Aliases mantidos para compatibilidade
+VAULT_ROOT = get_vault_root()
+INBOX_DIR = get_inbox_dir()
+INBOX_INDEX_FILE = get_inbox_index_file()
+SPOOL_DIR = get_spool_dir()
+ARCHIVE_DIR = get_archive_dir()
 
 
 def ensure_directories() -> None:
     """Garante que as pastas de inbox do vault e do spool local existam."""
-    os.makedirs(INBOX_DIR, exist_ok=True)
-    os.makedirs(SPOOL_DIR, exist_ok=True)
-    os.makedirs(ARCHIVE_DIR, exist_ok=True)
+    os.makedirs(get_inbox_dir(), exist_ok=True)
+    os.makedirs(get_spool_dir(), exist_ok=True)
+    os.makedirs(get_archive_dir(), exist_ok=True)
 
 
 def write_handoff_markdown(
@@ -36,13 +60,16 @@ def write_handoff_markdown(
     Retorna (caminho_absoluto, caminho_relativo_no_vault).
     """
     ensure_directories()
+    inbox_dir = get_inbox_dir()
+    index_file = get_inbox_index_file()
+
     if dt is None:
         dt = datetime.now()
 
     timestamp_str = dt.strftime("%Y-%m-%d %H:%M:%S")
     slug_ts = dt.strftime("%Y%m%d_%H%M%S")
     filename = f"Handoff_{sender}_para_{receiver}_{slug_ts}.md"
-    filepath = os.path.join(INBOX_DIR, filename)
+    filepath = os.path.join(inbox_dir, filename)
     relative_path = f"00 - Inbox/{filename}"
 
     repo_display = f"`{git_info.get('repo', 'N/A')}` @ `{git_info.get('branch', 'N/A')}` (`{git_info.get('commit', '0000000')}`)"
@@ -83,9 +110,9 @@ def write_handoff_markdown(
 
     # Atualiza Inbox.md sob a seção ## 🤝 Handoffs Ativos & Em Andamento
     inbox_entry = f"- 🤝 [[{filename[:-3]}]] — Handoff `{sender}` ➔ `{receiver}` ({timestamp_str}): {subject}\n"
-    if os.path.exists(INBOX_INDEX_FILE):
+    if os.path.exists(index_file):
         try:
-            with open(INBOX_INDEX_FILE, "r", encoding="utf-8") as f:
+            with open(index_file, "r", encoding="utf-8") as f:
                 content = f.read()
             marker = "## 🤝 Handoffs Ativos & Em Andamento\n\n"
             idx = content.find(marker)
@@ -95,7 +122,7 @@ def write_handoff_markdown(
             else:
                 new_content = content + "\n" + inbox_entry
 
-            with open(INBOX_INDEX_FILE, "w", encoding="utf-8") as f:
+            with open(index_file, "w", encoding="utf-8") as f:
                 f.write(new_content)
         except Exception:
             pass
@@ -105,33 +132,80 @@ def write_handoff_markdown(
 
 def write_spool_message(message: Dict[str, Any]) -> str:
     """
-    Grava o payload JSON efêmero na fila do destinatário e arquiva no histórico.
-    Retorna o caminho do arquivo de spool atualizado.
+    Grava o payload JSON efêmero na fila (FIFO) do destinatário e arquiva no histórico.
+    Retorna o caminho do arquivo na fila.
     """
     ensure_directories()
-    recipient = message.get("to", {}).get("agent", "unknown")
-    spool_file = os.path.join(SPOOL_DIR, f"inbox_{recipient}.json")
-    archive_file = os.path.join(ARCHIVE_DIR, f"{message['id']}.json")
+    spool_dir = get_spool_dir()
+    archive_dir = get_archive_dir()
 
-    with open(spool_file, "w", encoding="utf-8") as f:
+    recipient = message.get("to", {}).get("agent", "unknown")
+    inbox_folder = os.path.join(spool_dir, f"inbox_{recipient}")
+    os.makedirs(inbox_folder, exist_ok=True)
+
+    # Gravação na fila multi-mensagem
+    queue_file = os.path.join(inbox_folder, f"{message['id']}.json")
+    with open(queue_file, "w", encoding="utf-8") as f:
         json.dump(message, f, ensure_ascii=False, indent=2)
 
+    # Arquivo no histórico imutável
+    archive_file = os.path.join(archive_dir, f"{message['id']}.json")
     with open(archive_file, "w", encoding="utf-8") as f:
         json.dump(message, f, ensure_ascii=False, indent=2)
 
-    return spool_file
+    # Mirror para compatibilidade simples
+    mirror_file = os.path.join(spool_dir, f"inbox_{recipient}.json")
+    with open(mirror_file, "w", encoding="utf-8") as f:
+        json.dump(message, f, ensure_ascii=False, indent=2)
+
+    return queue_file
 
 
-def read_spool_message(recipient: str, clear: bool = False) -> Optional[Dict[str, Any]]:
-    """Lê a mensagem mais recente pendente para o destinatário na fila efêmera."""
-    spool_file = os.path.join(SPOOL_DIR, f"inbox_{recipient}.json")
-    if not os.path.exists(spool_file):
-        return None
-    try:
-        with open(spool_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if clear:
-            os.remove(spool_file)
-        return data
-    except Exception:
-        return None
+def read_spool_message(recipient: str, clear: bool = False, skip_expired: bool = True) -> Optional[Dict[str, Any]]:
+    """
+    Lê a mensagem mais antiga não-expirada da fila FIFO do destinatário.
+    Se clear=True, consome e remove da fila ativa.
+    """
+    spool_dir = get_spool_dir()
+    inbox_folder = os.path.join(spool_dir, f"inbox_{recipient}")
+
+    if os.path.exists(inbox_folder):
+        files = sorted(glob.glob(os.path.join(inbox_folder, "*.json")))
+        for fpath in files:
+            try:
+                with open(fpath, "r", encoding="utf-8") as f:
+                    msg = json.load(f)
+
+                if skip_expired and is_expired(msg.get("expires_at", "")):
+                    # Remove mensagem expirada da fila ativa
+                    os.remove(fpath)
+                    continue
+
+                if clear:
+                    os.remove(fpath)
+                    if os.path.exists(mirror_file):
+                        try:
+                            os.remove(mirror_file)
+                        except Exception:
+                            pass
+                return msg
+            except Exception:
+                continue
+
+    # Fallback para slot único se a pasta não tiver itens
+    mirror_file = os.path.join(spool_dir, f"inbox_{recipient}.json")
+    if os.path.exists(mirror_file):
+        try:
+            with open(mirror_file, "r", encoding="utf-8") as f:
+                msg = json.load(f)
+            if skip_expired and is_expired(msg.get("expires_at", "")):
+                if clear:
+                    os.remove(mirror_file)
+                return None
+            if clear:
+                os.remove(mirror_file)
+            return msg
+        except Exception:
+            return None
+
+    return None

@@ -128,8 +128,12 @@ def cmd_send(args: argparse.Namespace) -> int:
     # 2. Dispara alertas higienizados (áudio + toast + push Telegram seguro)
     dispatch_alerts(payload)
 
-    # 3. Dispara mecanismo de despertar
-    if recipient == "claude":
+    # 3. Dispara mecanismo de despertar (se não bloqueado por guarda de laço)
+    if args.auto:
+        print(f"[*] Guarda de laço ativa: 'auto=True' detectado. Mensagem gravada no spool ({msg_id}) sem despertar automático.")
+    elif args.depth >= 3:
+        print(f"[*] Guarda de laço ativa: depth={args.depth} atingiu o teto máximo. Mensagem gravada ({msg_id}) sem despertar automático.")
+    elif recipient == "claude":
         print(f"[*] Mensagem depositada no spool ({msg_id}). Acordando Claude Code...")
         claude_res = awaken_claude(payload, wait_for_response=args.wait)
         if args.wait:
@@ -218,8 +222,22 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"[ERRO DE INTEGRIDADE] O hash do arquivo ({current_hash}) não confere com o plano aprovado ({expected_hash})!", file=sys.stderr)
         return 1
 
+    # Registra trilha auditável de aprovação
+    approvals_dir = os.path.join(os.path.expanduser(r"~\.inter-harness\spool"), "approvals")
+    os.makedirs(approvals_dir, exist_ok=True)
+    approval_record = {
+        "id": msg_id,
+        "approved_by": "Arthur",
+        "approved_at": datetime.now().isoformat(),
+        "plan_sha256": current_hash,
+        "handoff": handoff_rel
+    }
+    with open(os.path.join(approvals_dir, f"{msg_id}.approved.json"), "w", encoding="utf-8") as f:
+        json.dump(approval_record, f, indent=2, ensure_ascii=False)
+
     print(f"✅ [APROVADO] Plano {msg_id} validado com sucesso!")
     print(f"Hash SHA-256 correspondente: {current_hash}")
+    print(f"Registro de aprovação gravado em spool/approvals/{msg_id}.approved.json")
     return 0
 
 

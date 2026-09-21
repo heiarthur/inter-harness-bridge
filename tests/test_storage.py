@@ -1,17 +1,31 @@
 import unittest
 import os
+import tempfile
 import json
 from bridge.storage import (
     write_handoff_markdown,
     write_spool_message,
-    read_spool_message,
-    SPOOL_DIR,
-    INBOX_DIR
+    read_spool_message
 )
 from bridge.schema import generate_message_id, SCHEMA_VERSION
 
 
 class TestStorage(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.vault_dir = os.path.join(self.tmp_dir.name, "vault")
+        self.spool_dir = os.path.join(self.tmp_dir.name, "spool")
+        os.makedirs(self.vault_dir, exist_ok=True)
+        os.makedirs(self.spool_dir, exist_ok=True)
+
+        os.environ["INTER_HARNESS_VAULT_DIR"] = self.vault_dir
+        os.environ["INTER_HARNESS_SPOOL_DIR"] = self.spool_dir
+
+    def tearDown(self):
+        os.environ.pop("INTER_HARNESS_VAULT_DIR", None)
+        os.environ.pop("INTER_HARNESS_SPOOL_DIR", None)
+        self.tmp_dir.cleanup()
+
     def test_handoff_markdown_generation(self):
         git_info = {"repo": "test_repo", "branch": "main", "commit": "1234567"}
         abs_path, rel_path = write_handoff_markdown(
@@ -29,12 +43,6 @@ class TestStorage(unittest.TestCase):
             content = f.read()
         self.assertIn("Assunto de teste unitario", content)
         self.assertIn("`test_repo` @ `main` (`1234567`)", content)
-
-        # Cleanup
-        try:
-            os.remove(abs_path)
-        except Exception:
-            pass
 
     def test_spool_message_write_and_read(self):
         msg_id = generate_message_id()

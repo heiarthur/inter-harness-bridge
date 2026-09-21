@@ -1,5 +1,6 @@
 import unittest
 import os
+import tempfile
 import threading
 import time
 from bridge.awakener import signal_watcher, watch_for_message
@@ -9,17 +10,14 @@ from bridge.schema import generate_message_id, SCHEMA_VERSION
 
 class TestAwakener(unittest.TestCase):
     def setUp(self):
-        from bridge.storage import SPOOL_DIR
-        for fname in ("inbox_test_target.json", "trigger_test_target.signal"):
-            p = os.path.join(SPOOL_DIR, fname)
-            if os.path.exists(p):
-                try:
-                    os.remove(p)
-                except Exception:
-                    pass
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.spool_dir = os.path.join(self.tmp_dir.name, "spool")
+        os.makedirs(self.spool_dir, exist_ok=True)
+        os.environ["INTER_HARNESS_SPOOL_DIR"] = self.spool_dir
 
     def tearDown(self):
-        self.setUp()
+        os.environ.pop("INTER_HARNESS_SPOOL_DIR", None)
+        self.tmp_dir.cleanup()
 
     def test_signal_and_watch(self):
         msg_id = generate_message_id()
@@ -37,9 +35,8 @@ class TestAwakener(unittest.TestCase):
             "expires_at": "2026-09-20T23:59:59"
         }
 
-        # Thread para disparar a mensagem após 0.5s
         def delayed_signal():
-            time.sleep(0.5)
+            time.sleep(0.3)
             write_spool_message(payload)
             signal_watcher("test_target")
 

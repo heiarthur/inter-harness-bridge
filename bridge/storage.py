@@ -127,6 +127,25 @@ def write_handoff_markdown(
         except Exception:
             pass
 
+    # Auto-commit no Git do Vault para consolidar Ground Truth sem trabalho manual
+    vault_root = get_vault_root()
+    if os.path.exists(os.path.join(vault_root, ".git")):
+        try:
+            import subprocess
+            subprocess.run(
+                ["git", "-C", vault_root, "add", filepath, index_file],
+                capture_output=True,
+                timeout=5
+            )
+            subj_clean = subject.replace('"', '').replace("'", "")[:60]
+            subprocess.run(
+                ["git", "-C", vault_root, "commit", "-m", f"docs(handoff): {sender} -> {receiver}: {subj_clean}"],
+                capture_output=True,
+                timeout=5
+            )
+        except Exception:
+            pass
+
     return filepath, relative_path
 
 
@@ -168,9 +187,13 @@ def read_spool_message(recipient: str, clear: bool = False, skip_expired: bool =
     """
     spool_dir = get_spool_dir()
     inbox_folder = os.path.join(spool_dir, f"inbox_{recipient}")
+    mirror_file = os.path.join(spool_dir, f"inbox_{recipient}.json")
 
     if os.path.exists(inbox_folder):
-        files = sorted(glob.glob(os.path.join(inbox_folder, "*.json")))
+        files = sorted(
+            glob.glob(os.path.join(inbox_folder, "*.json")),
+            key=lambda p: (os.path.getmtime(p), p)
+        )
         for fpath in files:
             try:
                 with open(fpath, "r", encoding="utf-8") as f:
@@ -183,7 +206,17 @@ def read_spool_message(recipient: str, clear: bool = False, skip_expired: bool =
 
                 if clear:
                     os.remove(fpath)
-                    if os.path.exists(mirror_file):
+                    # Se ainda restarem mensagens na fila, espelha a próxima; caso contrário, limpa o mirror
+                    remaining = sorted(glob.glob(os.path.join(inbox_folder, "*.json")))
+                    if remaining:
+                        try:
+                            with open(remaining[0], "r", encoding="utf-8") as rf:
+                                next_msg = json.load(rf)
+                            with open(mirror_file, "w", encoding="utf-8") as mf:
+                                json.dump(next_msg, mf, ensure_ascii=False, indent=2)
+                        except Exception:
+                            pass
+                    elif os.path.exists(mirror_file):
                         try:
                             os.remove(mirror_file)
                         except Exception:
@@ -193,7 +226,6 @@ def read_spool_message(recipient: str, clear: bool = False, skip_expired: bool =
                 continue
 
     # Fallback para slot único se a pasta não tiver itens
-    mirror_file = os.path.join(spool_dir, f"inbox_{recipient}.json")
     if os.path.exists(mirror_file):
         try:
             with open(mirror_file, "r", encoding="utf-8") as f:

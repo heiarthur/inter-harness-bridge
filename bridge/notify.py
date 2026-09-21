@@ -88,14 +88,18 @@ def send_telegram_push(message_data: Dict[str, Any]) -> bool:
     plan_hash = message_data.get("plan_sha256", "N/A")
     handoff_rel = message_data.get("handoff", "")
 
+    import html
+    safe_subject = html.escape(subject)
+    safe_handoff = html.escape(handoff_rel)
+
     hash_line = f"\n🔐 <b>SHA-256:</b> <code>{plan_hash[:16]}...</code>" if plan_hash != "N/A" else ""
 
     text = (
-        f"🤝 <b>[Inter-Harness] {sender.upper()} ➔ {recipient.upper()}</b>\n\n"
-        f"⚡ <b>Ação:</b> <code>{action}</code>\n"
-        f"📌 <b>Assunto:</b> {subject}\n"
-        f"🆔 <b>ID:</b> <code>{msg_id}</code>{hash_line}\n"
-        f"📄 <b>Vault:</b> <code>{handoff_rel}</code>\n"
+        f"🤝 <b>[Inter-Harness] {html.escape(sender).upper()} ➔ {html.escape(recipient).upper()}</b>\n\n"
+        f"⚡ <b>Ação:</b> <code>{html.escape(action)}</code>\n"
+        f"📌 <b>Assunto:</b> {safe_subject}\n"
+        f"🆔 <b>ID:</b> <code>{html.escape(msg_id)}</code>{hash_line}\n"
+        f"📄 <b>Vault:</b> <code>{safe_handoff}</code>\n"
     )
 
     url = f"https://api.telegram.org/bot{token}/sendMessage"

@@ -13,13 +13,16 @@ from bridge.schema import (
     ValidationError,
     SCHEMA_VERSION
 )
+import re
 from bridge.context import get_git_info, DEFAULT_MACHINE
 from bridge.storage import (
     write_handoff_markdown,
     write_spool_message,
     read_spool_message,
-    INBOX_DIR,
-    VAULT_ROOT
+    get_inbox_dir,
+    get_vault_root,
+    get_spool_dir,
+    get_archive_dir
 )
 from bridge.notify import dispatch_alerts
 from bridge.awakener import awaken_claude, signal_watcher, watch_for_message
@@ -31,17 +34,23 @@ def cmd_send(args: argparse.Namespace) -> int:
     action = args.action.upper()
     subject = args.subject.strip()
 
+    # F2: Validação imediata de remetente e destinatário para evitar Directory Traversal
+    if not re.match(r"^[a-zA-Z0-9_\-\.]+$", sender) or not re.match(r"^[a-zA-Z0-9_\-\.]+$", recipient):
+        print("[ERRO DE SEGURANÇA] Identificador de remetente ou destinatário inválido.", file=sys.stderr)
+        return 1
+
     git_info = get_git_info(args.repo)
+    vault_root = get_vault_root()
 
     # Tratamento do arquivo de handoff
     if args.handoff:
         # Se passado explicitamente, resolve o caminho absoluto e relativo
         if os.path.isabs(args.handoff):
             abs_handoff = args.handoff
-            rel_handoff = os.path.relpath(abs_handoff, VAULT_ROOT).replace("\\", "/")
+            rel_handoff = os.path.relpath(abs_handoff, vault_root).replace("\\", "/")
         else:
             rel_handoff = args.handoff.replace("\\", "/")
-            abs_handoff = os.path.join(VAULT_ROOT, rel_handoff)
+            abs_handoff = os.path.join(vault_root, rel_handoff)
     else:
         # Cria handoff canônico em 00 - Inbox/
         abs_handoff, rel_handoff = write_handoff_markdown(
@@ -129,10 +138,10 @@ def cmd_send(args: argparse.Namespace) -> int:
     dispatch_alerts(payload)
 
     # 3. Dispara mecanismo de despertar (se não bloqueado por guarda de laço)
-    if args.auto:
-        print(f"[*] Guarda de laço ativa: 'auto=True' detectado. Mensagem gravada no spool ({msg_id}) sem despertar automático.")
-    elif args.depth >= 3:
-        print(f"[*] Guarda de laço ativa: depth={args.depth} atingiu o teto máximo. Mensagem gravada ({msg_id}) sem despertar automático.")
+    if args.depth >= 3:
+        print(f"[*] Guarda de laço ativa: depth={args.depth} atingiu o teto máximo ({MAX_DEPTH}). Mensagem gravada ({msg_id}) sem despertar automático.")
+    elif args.auto and args.depth >= 1:
+        print(f"[*] Guarda de laço ativa: encadeamento 'auto=True' com depth={args.depth}. Suprimindo despertar automático.")
     elif recipient == "claude":
         print(f"[*] Mensagem depositada no spool ({msg_id}). Acordando Claude Code...")
         claude_res = awaken_claude(payload, wait_for_response=args.wait)
@@ -194,7 +203,7 @@ def cmd_watch(args: argparse.Namespace) -> int:
 
 def cmd_approve(args: argparse.Namespace) -> int:
     msg_id = args.id
-    archive_file = os.path.join(os.path.expanduser(r"~\.inter-harness\spool\archive"), f"{msg_id}.json")
+    archive_file = os.path.join(get_archive_dir(), f"{msg_id}.json")
     if not os.path.exists(archive_file):
         print(f"[ERRO] Requisição '{msg_id}' não encontrada no histórico de spool.", file=sys.stderr)
         return 1
@@ -212,7 +221,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
         return 1
 
     handoff_rel = msg.get("handoff", "")
-    handoff_abs = os.path.join(VAULT_ROOT, handoff_rel)
+    handoff_abs = os.path.join(get_vault_root(), handoff_rel)
     if not os.path.exists(handoff_abs):
         print(f"[ERRO] Arquivo de handoff '{handoff_abs}' não existe no vault.", file=sys.stderr)
         return 1
@@ -223,7 +232,7 @@ def cmd_approve(args: argparse.Namespace) -> int:
         return 1
 
     # Registra trilha auditável de aprovação
-    approvals_dir = os.path.join(os.path.expanduser(r"~\.inter-harness\spool"), "approvals")
+    approvals_dir = os.path.join(get_spool_dir(), "approvals")
     os.makedirs(approvals_dir, exist_ok=True)
     approval_record = {
         "id": msg_id,

@@ -45,6 +45,7 @@ class TestStorage(unittest.TestCase):
         self.assertIn("`test_repo` @ `main` (`1234567`)", content)
 
     def test_spool_message_write_and_read(self):
+        from datetime import datetime, timedelta
         msg_id = generate_message_id()
         payload = {
             "schema": SCHEMA_VERSION,
@@ -57,7 +58,7 @@ class TestStorage(unittest.TestCase):
             "subject": "Spool write and read test",
             "handoff": "00 - Inbox/Handoff_test.md",
             "git": {"repo": "test", "branch": "test", "commit": "test"},
-            "expires_at": "2026-09-20T23:59:59"
+            "expires_at": (datetime.now() + timedelta(days=1)).isoformat()
         }
 
         spool_path = write_spool_message(payload)
@@ -71,6 +72,47 @@ class TestStorage(unittest.TestCase):
         # After clearing, read should return None
         read_again = read_spool_message("unit_test_agent")
         self.assertIsNone(read_again)
+
+    def test_fifo_queue_multi_message_ordering(self):
+        """Testa se múltiplas mensagens em rajada preservam ordem FIFO estrita (F1/R1)."""
+        from datetime import datetime, timedelta
+        import time
+
+        ids = []
+        for i in range(3):
+            m_id = generate_message_id()
+            ids.append(m_id)
+            p = {
+                "schema": SCHEMA_VERSION,
+                "id": m_id,
+                "depth": 0,
+                "auto": False,
+                "from": {"agent": "antigravity", "org": "automatu", "machine": "LAPTOP-2TVRKMK3"},
+                "to": {"agent": "fifo_agent", "org": "automatu", "machine": "LAPTOP-2TVRKMK3"},
+                "action": "FYI",
+                "subject": f"Mensagem {i}",
+                "handoff": "00 - Inbox/Handoff_test.md",
+                "git": {"repo": "test", "branch": "test", "commit": "test"},
+                "expires_at": (datetime.now() + timedelta(days=1)).isoformat()
+            }
+            write_spool_message(p)
+            time.sleep(0.01)
+
+        # Deve consumir exatamente na ordem em que foram gravadas (FIFO)
+        m0 = read_spool_message("fifo_agent", clear=True)
+        self.assertIsNotNone(m0)
+        self.assertEqual(m0["id"], ids[0])
+
+        m1 = read_spool_message("fifo_agent", clear=True)
+        self.assertIsNotNone(m1)
+        self.assertEqual(m1["id"], ids[1])
+
+        m2 = read_spool_message("fifo_agent", clear=True)
+        self.assertIsNotNone(m2)
+        self.assertEqual(m2["id"], ids[2])
+
+        # Fila deve estar vazia
+        self.assertIsNone(read_spool_message("fifo_agent"))
 
 
 if __name__ == "__main__":

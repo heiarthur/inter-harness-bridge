@@ -20,6 +20,7 @@ class TestAwakener(unittest.TestCase):
         self.tmp_dir.cleanup()
 
     def test_signal_and_watch(self):
+        from datetime import datetime, timedelta
         msg_id = generate_message_id()
         payload = {
             "schema": SCHEMA_VERSION,
@@ -32,7 +33,7 @@ class TestAwakener(unittest.TestCase):
             "subject": "Signal and watch test",
             "handoff": "00 - Inbox/Handoff_test.md",
             "git": {"repo": "test", "branch": "test", "commit": "test"},
-            "expires_at": "2026-09-20T23:59:59"
+            "expires_at": (datetime.now() + timedelta(days=1)).isoformat()
         }
 
         def delayed_signal():

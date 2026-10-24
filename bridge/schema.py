@@ -7,8 +7,9 @@ from typing import Dict, Any, List, Optional
 
 SCHEMA_VERSION = "inter-harness/1"
 MAX_DEPTH = 3
-VALID_ACTIONS = ("FYI", "REVIEW", "AUDIT", "REQUEST_APPROVAL")
+VALID_ACTIONS = ("FYI", "REVIEW", "AUDIT", "REQUEST_APPROVAL", "BATCH_DONE")
 VALID_CLASSES = ("read", "write", "credential", "destructive")
+
 
 
 class ValidationError(Exception):

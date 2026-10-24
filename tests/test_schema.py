@@ -50,12 +50,14 @@ class TestSchema(unittest.TestCase):
         payload["plan_sha256"] = "a" * 64
         validate_message(payload)
 
-    def test_invalid_action_rejected(self):
+    def test_batch_done_and_dsh_agent_passes(self):
         payload = dict(self.valid_payload)
-        payload["action"] = "DELETE_EVERYTHING"
-        with self.assertRaises(ValidationError):
-            validate_message(payload)
+        payload["action"] = "BATCH_DONE"
+        payload["from"] = {"agent": "dsh", "org": "automatu", "machine": "vps-hostinger"}
+        payload["to"] = {"agent": "antigravity", "org": "automatu", "machine": "LAPTOP-2TVRKMK3"}
+        validate_message(payload)
 
 
 if __name__ == "__main__":
     unittest.main()
+

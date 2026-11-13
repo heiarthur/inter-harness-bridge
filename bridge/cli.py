@@ -1,36 +1,40 @@
 import os
+import re
 import sys
 import json
 import argparse
-from datetime import datetime, timezone, timedelta
-from typing import List, Optional
+from datetime import datetime, timedelta
+from typing import Optional, Sequence
 
 from bridge.schema import (
     generate_message_id,
     compute_file_sha256,
     validate_message,
     is_expired,
+    normalize_agent,
     ValidationError,
-    SCHEMA_VERSION
+    SCHEMA_VERSION,
+    MAX_DEPTH,
+    VALID_ACTIONS,
 )
-import re
 from bridge.context import get_git_info, DEFAULT_MACHINE
 from bridge.storage import (
     write_handoff_markdown,
     write_spool_message,
     read_spool_message,
-    get_inbox_dir,
     get_vault_root,
     get_spool_dir,
-    get_archive_dir
+    get_archive_dir,
 )
 from bridge.notify import dispatch_alerts
-from bridge.awakener import awaken_claude, signal_watcher, watch_for_message
+from bridge.awakener import awaken_claude, awaken_codex, signal_watcher, watch_for_message
+
+AGENT_CHOICES = ("antigravity", "claude", "codex", "cortex", "dsh")
 
 
 def cmd_send(args: argparse.Namespace) -> int:
-    sender = args.sender.lower()
-    recipient = args.to.lower()
+    sender = normalize_agent(args.sender)
+    recipient = normalize_agent(args.to)
     action = args.action.upper()
     subject = args.subject.strip()
 
@@ -44,7 +48,6 @@ def cmd_send(args: argparse.Namespace) -> int:
 
     # Tratamento do arquivo de handoff
     if args.handoff:
-        # Se passado explicitamente, resolve o caminho absoluto e relativo
         if os.path.isabs(args.handoff):
             abs_handoff = args.handoff
             rel_handoff = os.path.relpath(abs_handoff, vault_root).replace("\\", "/")
@@ -52,7 +55,6 @@ def cmd_send(args: argparse.Namespace) -> int:
             rel_handoff = args.handoff.replace("\\", "/")
             abs_handoff = os.path.join(vault_root, rel_handoff)
     else:
-        # Cria handoff canônico em 00 - Inbox/
         abs_handoff, rel_handoff = write_handoff_markdown(
             sender=sender,
             receiver=recipient,
@@ -71,10 +73,8 @@ def cmd_send(args: argparse.Namespace) -> int:
             return 1
         plan_sha256 = compute_file_sha256(abs_handoff)
 
-    # Validade padrão: 30 minutos a partir do envio
     expires_dt = datetime.now() + timedelta(minutes=30)
     expires_at = expires_dt.isoformat()
-
     msg_id = generate_message_id()
 
     payload = {
@@ -108,7 +108,6 @@ def cmd_send(args: argparse.Namespace) -> int:
     if plan_sha256:
         payload["plan_sha256"] = plan_sha256
 
-    # Parse de ações se fornecido via CLI
     if args.acoes:
         try:
             parsed_acoes = json.loads(args.acoes)
@@ -117,14 +116,12 @@ def cmd_send(args: argparse.Namespace) -> int:
             else:
                 payload["acoes"] = [parsed_acoes]
         except Exception:
-            # Interpreta como comando shell direto de leitura
             payload["acoes"] = [{
                 "maquina": DEFAULT_MACHINE,
                 "classe": "read",
                 "comando": args.acoes
             }]
 
-    # Validação estrita do contrato
     try:
         validate_message(payload)
     except ValidationError as e:
@@ -137,22 +134,32 @@ def cmd_send(args: argparse.Namespace) -> int:
     # 2. Dispara alertas higienizados (áudio + toast + push Telegram seguro)
     dispatch_alerts(payload)
 
-    # 3. Dispara mecanismo de despertar (se não bloqueado por guarda de laço)
-    if args.depth >= 3:
+    # 3. Dispara mecanismo de despertar (respeitando guarda de laço)
+    if args.depth >= MAX_DEPTH:
         print(f"[*] Guarda de laço ativa: depth={args.depth} atingiu o teto máximo ({MAX_DEPTH}). Mensagem gravada ({msg_id}) sem despertar automático.")
     elif args.auto and args.depth >= 1:
         print(f"[*] Guarda de laço ativa: encadeamento 'auto=True' com depth={args.depth}. Suprimindo despertar automático.")
     elif recipient == "claude":
         print(f"[*] Mensagem depositada no spool ({msg_id}). Acordando Claude Code...")
-        claude_res = awaken_claude(payload, wait_for_response=args.wait)
+        peer_res = awaken_claude(payload, wait_for_response=args.wait)
         if args.wait:
-            print(f"[*] Resposta do Claude Code (exit code {claude_res.get('exit_code')}):")
-            print(claude_res.get("output", ""))
-            if claude_res.get("error"):
-                print(f"[Aviso Claude] {claude_res.get('error')}", file=sys.stderr)
+            print(f"[*] Resposta do Claude Code (exit code {peer_res.get('exit_code')}):")
+            print(peer_res.get("output", ""))
+            if peer_res.get("error"):
+                print(f"[Aviso Claude] {peer_res.get('error')}", file=sys.stderr)
+    elif recipient == "codex":
+        print(f"[*] Mensagem depositada no spool ({msg_id}). Acordando Codex...")
+        peer_res = awaken_codex(payload, wait_for_response=args.wait)
+        if args.wait:
+            print(f"[*] Resposta do Codex (exit code {peer_res.get('exit_code')}):")
+            print(peer_res.get("output", ""))
+            if peer_res.get("error"):
+                print(f"[Aviso Codex] {peer_res.get('error')}", file=sys.stderr)
     elif recipient == "antigravity":
         print(f"[*] Mensagem depositada no spool ({msg_id}). Sinalizando watcher do Antigravity...")
         signal_watcher("antigravity")
+    else:
+        print(f"[*] Mensagem depositada no spool ({msg_id}) para '{recipient}'.")
 
     print(json.dumps({
         "status": "SUCCESS",
@@ -166,8 +173,11 @@ def cmd_send(args: argparse.Namespace) -> int:
 
 
 def cmd_read(args: argparse.Namespace) -> int:
-    harness = args.harness.lower()
+    raw_harness = args.harness.strip().lower()
+    harness = normalize_agent(raw_harness)
     msg = read_spool_message(harness, clear=args.clear)
+    if not msg and raw_harness != harness:
+        msg = read_spool_message(raw_harness, clear=args.clear)
     if not msg:
         print(f"Nenhuma mensagem pendente no spool para '{harness}'.")
         return 0
@@ -177,7 +187,7 @@ def cmd_read(args: argparse.Namespace) -> int:
 
 
 def cmd_watch(args: argparse.Namespace) -> int:
-    target = args.for_agent.lower()
+    target = normalize_agent(args.for_agent)
     timeout = args.timeout
 
     print(f"[*] Watcher reativo ativo para '{target}' (timeout: {timeout}s)...", file=sys.stderr)
@@ -186,7 +196,6 @@ def cmd_watch(args: argparse.Namespace) -> int:
         print(f"[TIMEOUT] Nenhuma mensagem recebida para '{target}'.", file=sys.stderr)
         return 2
 
-    # Imprime para stdout para o Antigravity consumir na mensagem do sistema
     print("=" * 60)
     print(f"🔔 NOVO HANDOFF RECEBIDO: {msg.get('from', {}).get('agent', 'peer').upper()} ➔ {target.upper()}")
     print("=" * 60)
@@ -231,7 +240,6 @@ def cmd_approve(args: argparse.Namespace) -> int:
         print(f"[ERRO DE INTEGRIDADE] O hash do arquivo ({current_hash}) não confere com o plano aprovado ({expected_hash})!", file=sys.stderr)
         return 1
 
-    # Registra trilha auditável de aprovação
     approvals_dir = os.path.join(get_spool_dir(), "approvals")
     os.makedirs(approvals_dir, exist_ok=True)
     approval_record = {
@@ -250,6 +258,22 @@ def cmd_approve(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_view(args: argparse.Namespace) -> int:
+    from federation.state_bus import StateBus
+    from federation.viewer import serve
+    serve(StateBus(args.workspace), port=args.port, no_browser=args.no_browser)
+    return 0
+
+
+def viewer_main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="war-room", description="Interface gráfica local do Canal Único Inter-Harness")
+    parser.add_argument("--workspace", default=".", help="Workspace contendo .chat-room opcional (padrão: diretório atual)")
+    parser.add_argument("--port", type=int, default=4242, help="Porta HTTP em 127.0.0.1 (padrão: 4242)")
+    parser.add_argument("--no-browser", action="store_true", help="Não abrir o navegador automaticamente")
+    args = parser.parse_args(argv)
+    return cmd_view(args)
+
+
 def main() -> None:
     try:
         if hasattr(sys.stdout, "reconfigure"):
@@ -259,14 +283,14 @@ def main() -> None:
     except Exception:
         pass
 
-    parser = argparse.ArgumentParser(description="Inter-Harness Communication Bridge CLI (inter-harness/1)")
+    parser = argparse.ArgumentParser(description="Canal Único Inter-Harness CLI (inter-harness/1)")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     # Subcomando: send
     p_send = subparsers.add_parser("send", help="Envia mensagem/handoff para outro harness")
-    p_send.add_argument("--to", required=True, choices=["claude", "antigravity"], help="Destinatário")
+    p_send.add_argument("--to", required=True, choices=list(AGENT_CHOICES), help="Destinatário")
     p_send.add_argument("--from", dest="sender", default="antigravity", help="Remetente (padrão: antigravity)")
-    p_send.add_argument("--action", default="REVIEW", choices=["FYI", "REVIEW", "AUDIT", "REQUEST_APPROVAL"], help="Tipo de ação")
+    p_send.add_argument("--action", default="REVIEW", choices=list(VALID_ACTIONS), help="Tipo de ação")
     p_send.add_argument("--subject", required=True, help="Assunto em uma linha")
     p_send.add_argument("--details", default="", help="Detalhes e contexto do handoff")
     p_send.add_argument("--repo", default=None, help="Caminho do repositório Git (padrão: diretório atual)")
@@ -274,19 +298,19 @@ def main() -> None:
     p_send.add_argument("--correlation-id", default=None, help="ID de correlação para encadeamento")
     p_send.add_argument("--depth", type=int, default=0, help="Profundidade atual (0 a 3)")
     p_send.add_argument("--auto", action="store_true", help="Sinaliza resposta gerada automaticamente")
-    p_send.add_argument("--wait", action="store_true", help="Aguarda síncronamente pela resposta do Claude CLI")
+    p_send.add_argument("--wait", action="store_true", help="Aguarda sincronamente pela resposta do peer CLI")
     p_send.add_argument("--acoes", default=None, help="JSON de ações propostas ou comando único")
     p_send.set_defaults(func=cmd_send)
 
     # Subcomando: read
     p_read = subparsers.add_parser("read", help="Lê mensagem do spool efêmero")
-    p_read.add_argument("--harness", required=True, choices=["claude", "antigravity"], help="Qual harness ler")
+    p_read.add_argument("--harness", required=True, choices=list(AGENT_CHOICES), help="Qual harness ler")
     p_read.add_argument("--clear", action="store_true", help="Remove mensagem após leitura")
     p_read.set_defaults(func=cmd_read)
 
     # Subcomando: watch
     p_watch = subparsers.add_parser("watch", help="Aguardar reativamente por nova mensagem")
-    p_watch.add_argument("--for", dest="for_agent", default="antigravity", choices=["claude", "antigravity"], help="Qual agente aguardar")
+    p_watch.add_argument("--for", dest="for_agent", default="antigravity", choices=list(AGENT_CHOICES), help="Qual agente aguardar")
     p_watch.add_argument("--timeout", type=int, default=3600, help="Tempo limite em segundos")
     p_watch.set_defaults(func=cmd_watch)
 
@@ -294,6 +318,13 @@ def main() -> None:
     p_approve = subparsers.add_parser("approve", help="Valida plano vinculado por hash para aprovação")
     p_approve.add_argument("--id", required=True, help="ID da mensagem para aprovar")
     p_approve.set_defaults(func=cmd_approve)
+
+    # Subcomando: view / ui
+    p_view = subparsers.add_parser("view", aliases=["ui"], help="Abre a interface gráfica War Room do Canal Único")
+    p_view.add_argument("--workspace", default=".", help="Workspace com .chat-room opcional (padrão: diretório atual)")
+    p_view.add_argument("--port", type=int, default=4242, help="Porta loopback (padrão: 4242)")
+    p_view.add_argument("--no-browser", action="store_true", help="Não abrir navegador automaticamente")
+    p_view.set_defaults(func=cmd_view)
 
     args = parser.parse_args()
     sys.exit(args.func(args))

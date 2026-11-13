@@ -1,29 +1,26 @@
 import os
-import sys
 import time
+import shutil
 import subprocess
-from typing import Dict, Any, Optional
+from typing import Dict, Any, List, Optional
 
+from bridge.schema import normalize_agent
 from bridge.storage import get_spool_dir, get_inbox_dir, read_spool_message
+
 
 def get_trigger_file(recipient: str) -> str:
     spool_dir = get_spool_dir()
-    fname = "trigger_antigravity.signal" if recipient.lower() == "antigravity" else "trigger_claude.signal"
-    return os.path.join(spool_dir, fname)
+    norm = normalize_agent(recipient)
+    return os.path.join(spool_dir, f"trigger_{norm}.signal")
 
 
-def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False) -> Dict[str, Any]:
-    """
-    Acorda o Claude Code via CLI em MODO ESTRITO DE LEITURA/PLANEJAMENTO.
-    Mecanicamente restrito com --permission-mode plan.
-    """
+def _build_peer_prompt(message_data: Dict[str, Any]) -> str:
     handoff_path = message_data.get("handoff", "")
     action = message_data.get("action", "REVIEW")
     subject = message_data.get("subject", "")
     msg_id = message_data.get("id", "")
     current_depth = message_data.get("depth", 0)
-
-    prompt = (
+    return (
         f"Você recebeu um novo handoff inter-harness ({msg_id}).\n"
         f"Arquivo de handoff canônico no vault: {handoff_path}\n"
         f"Ação solicitada: {action}\n"
@@ -35,24 +32,31 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
         f"Se responder via bridge send automaticamente, passe obrigatoriamente --depth {current_depth + 1} e --auto."
     )
 
-    inbox_dir = get_inbox_dir()
-    spool_dir = get_spool_dir()
 
-    add_dirs = []
-    if os.path.exists(inbox_dir):
-        add_dirs.extend(["--add-dir", inbox_dir])
-    if os.path.exists(spool_dir):
-        add_dirs.extend(["--add-dir", spool_dir])
-
-    import shutil
-    if os.name == "nt":
-        claude_bin = shutil.which("claude.cmd") or shutil.which("claude") or "claude.cmd"
+def _resolve_peer_binary(recipient: str) -> str:
+    norm = normalize_agent(recipient)
+    if norm == "claude":
+        preferred = "claude.cmd" if os.name == "nt" else "claude"
+    elif norm == "codex":
+        preferred = "codex"
     else:
-        claude_bin = shutil.which("claude") or "claude"
+        preferred = norm
 
-    # G1: Restrição MECÂNICA de governança com --permission-mode plan
-    cmd = [claude_bin, "-p", "--permission-mode", "plan"] + add_dirs
+    try:
+        from federation.harness_runners import resolve_binary
+        return resolve_binary(preferred)
+    except Exception:
+        return shutil.which(preferred) or preferred
 
+
+def _dispatch_cli_process(
+    cmd: List[str],
+    prompt: str,
+    msg_id: str,
+    spool_dir: str,
+    wait_for_response: bool,
+    peer_label: str,
+) -> Dict[str, Any]:
     if wait_for_response:
         try:
             res = subprocess.run(
@@ -74,7 +78,7 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
             return {
                 "status": "TIMEOUT",
                 "output": "",
-                "error": "Timeout aguardando resposta do Claude Code CLI."
+                "error": f"Timeout aguardando resposta do {peer_label} CLI."
             }
         except Exception as e:
             return {
@@ -82,15 +86,14 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
                 "output": "",
                 "error": str(e)
             }
-    else:
-        # R2: Disparo assíncrono desacoplado via arquivo de stdin temporário
-        try:
-            os.makedirs(spool_dir, exist_ok=True)
-            prompt_file = os.path.join(spool_dir, f"prompt_{msg_id}.txt")
-            with open(prompt_file, "w", encoding="utf-8") as pf:
-                pf.write(prompt)
 
-            f_in = open(prompt_file, "r", encoding="utf-8")
+    try:
+        os.makedirs(spool_dir, exist_ok=True)
+        prompt_file = os.path.join(spool_dir, f"prompt_{msg_id}.txt")
+        with open(prompt_file, "w", encoding="utf-8") as pf:
+            pf.write(prompt)
+
+        with open(prompt_file, "r", encoding="utf-8") as f_in:
             subprocess.Popen(
                 cmd,
                 stdin=f_in,
@@ -98,9 +101,50 @@ def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False)
                 stderr=subprocess.DEVNULL,
                 shell=False
             )
-            return {"status": "DISPATCHED", "mode": "async"}
-        except Exception as e:
-            return {"status": "ERROR", "error": str(e)}
+        return {"status": "DISPATCHED", "mode": "async"}
+    except Exception as e:
+        return {"status": "ERROR", "error": str(e)}
+
+
+def awaken_claude(message_data: Dict[str, Any], wait_for_response: bool = False) -> Dict[str, Any]:
+    """
+    Acorda o Claude Code via CLI em MODO ESTRITO DE LEITURA/PLANEJAMENTO.
+    Mecanicamente restrito com --permission-mode plan.
+    """
+    prompt = _build_peer_prompt(message_data)
+    msg_id = message_data.get("id", "")
+    inbox_dir = get_inbox_dir()
+    spool_dir = get_spool_dir()
+
+    add_dirs: List[str] = []
+    if os.path.exists(inbox_dir):
+        add_dirs.extend(["--add-dir", inbox_dir])
+    if os.path.exists(spool_dir):
+        add_dirs.extend(["--add-dir", spool_dir])
+
+    claude_bin = _resolve_peer_binary("claude")
+    cmd = [claude_bin, "-p", "--permission-mode", "plan"] + add_dirs
+    return _dispatch_cli_process(cmd, prompt, msg_id, spool_dir, wait_for_response, "Claude Code")
+
+
+def awaken_codex(message_data: Dict[str, Any], wait_for_response: bool = False) -> Dict[str, Any]:
+    """
+    Acorda o Codex CLI em modo estrito de leitura/revisão/auditoria (sandbox_mode=read-only).
+    """
+    prompt = _build_peer_prompt(message_data)
+    msg_id = message_data.get("id", "")
+    spool_dir = get_spool_dir()
+    codex_bin = _resolve_peer_binary("codex")
+    cmd = [
+        codex_bin,
+        "exec",
+        "--ignore-user-config",
+        "-c", 'approval_policy="never"',
+        "-c", 'sandbox_mode="read-only"',
+        "--json",
+        "-",
+    ]
+    return _dispatch_cli_process(cmd, prompt, msg_id, spool_dir, wait_for_response, "Codex")
 
 
 def signal_watcher(recipient: str) -> None:
@@ -117,11 +161,12 @@ def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[D
     Bloqueia a execução aguardando a chegada de uma nova mensagem para o destinatário.
     Quando o trigger é acionado ou nova mensagem chega no spool, consome o spool, limpa o sinal e encerra com sucesso.
     """
+    target = normalize_agent(recipient)
     spool_dir = get_spool_dir()
     os.makedirs(spool_dir, exist_ok=True)
-    trigger_file = get_trigger_file(recipient)
-    inbox_folder = os.path.join(spool_dir, f"inbox_{recipient.lower()}")
-    mirror_file = os.path.join(spool_dir, f"inbox_{recipient.lower()}.json")
+    trigger_file = get_trigger_file(target)
+    inbox_folder = os.path.join(spool_dir, f"inbox_{target}")
+    mirror_file = os.path.join(spool_dir, f"inbox_{target}.json")
 
     start_time = time.time()
 
@@ -143,10 +188,8 @@ def watch_for_message(recipient: str, timeout_seconds: int = 3600) -> Optional[D
                 pass
 
         if has_trigger or has_folder_msg or has_new_mirror:
-            # Mensagem recebida! Consome com clear=True para não deixar pendente
-            msg = read_spool_message(recipient.lower(), clear=True, skip_expired=True)
+            msg = read_spool_message(target, clear=True, skip_expired=True)
             if msg:
-                # Remove o sinal
                 if os.path.exists(trigger_file):
                     try:
                         os.remove(trigger_file)

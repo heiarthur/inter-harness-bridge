@@ -9,7 +9,18 @@ SCHEMA_VERSION = "inter-harness/1"
 MAX_DEPTH = 3
 VALID_ACTIONS = ("FYI", "REVIEW", "AUDIT", "REQUEST_APPROVAL", "BATCH_DONE")
 VALID_CLASSES = ("read", "write", "credential", "destructive")
+VALID_AGENTS = ("antigravity", "claude", "codex", "dsh")
+AGENT_ALIASES = {
+    "cortex": "codex",
+    "gemini": "antigravity",
+    "deepseek": "dsh",
+}
 
+
+def normalize_agent(name: str) -> str:
+    """Normaliza identificador de harness resolvendo aliases históricos (ex.: cortex -> codex)."""
+    cleaned = (name or "").strip().lower()
+    return AGENT_ALIASES.get(cleaned, cleaned)
 
 
 class ValidationError(Exception):

@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Canal Único · War Room</title>
+  <link rel="icon" href="/favicon.ico">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header>
+    <div>
+      <div class="eyebrow">AUTOMA.TU / CANAL ÚNICO · INTER-HARNESS/1 &amp; FEDERATION BUS</div>
+      <h1>Sala de operações<span class="live-dot" aria-label="Visualizador local"></span></h1>
+      <p id="epic">Conectando ao canal único e ao barramento local…</p>
+    </div>
+    <div class="controls">
+      <label><input id="auto" type="checkbox" checked> Atualizar a cada 3s</label>
+      <button id="refresh">Atualizar agora</button>
+    </div>
+  </header>
+
+  <div id="error" role="alert" hidden></div>
+
+  <section class="metrics" aria-label="Estado da sala e do canal">
+    <div><span>ESTADO DO BUS</span><strong id="status">—</strong></div>
+    <div><span>TURNOS FEDERATION</span><strong id="budget">—</strong></div>
+    <div><span>EXECUÇÃO ATIVA</span><strong id="active">—</strong></div>
+    <div><span>ACESSO À SALA</span><strong id="lock">—</strong></div>
+  </section>
+
+  <section id="topology-section" class="topology-section" aria-label="Mapa gráfico do Canal Único Inter-Harness">
+    <div class="panel-heading">
+      <div>
+        <div class="eyebrow">CANAL ÚNICO · PROTOCOLO INTER-HARNESS/1</div>
+        <h2>Topologia &amp; Trocas entre Agentes</h2>
+      </div>
+      <div class="topology-controls">
+        <span id="handoff-summary" class="muted"></span>
+        <span id="agent-filter-status" class="filter-chip" hidden></span>
+        <button id="clear-agent-filter" hidden>Limpar filtro</button>
+      </div>
+    </div>
+
+    <div class="topology-frame">
+      <svg id="channel-graph" viewBox="0 0 920 340" role="img" aria-label="Grafo interativo de trocas entre Arthur, Antigravity, Claude Code, Codex e DeepSeek"></svg>
+    </div>
+
+    <div id="agent-cards" class="agent-grid" aria-label="Papéis dos harnesses"></div>
+
+    <div class="bridge-panels">
+      <div class="bridge-card">
+        <div class="panel-heading">
+          <div>
+            <div class="eyebrow">00 - INBOX / GROUND TRUTH</div>
+            <h3>Handoffs Canônicos Recentes</h3>
+          </div>
+          <span id="handoff-count" class="muted"></span>
+        </div>
+        <div class="feed-tools">
+          <label class="search-label" for="handoff-search">Filtrar handoffs</label>
+          <input id="handoff-search" type="search" placeholder="Filtrar assunto, arquivo ou agente…">
+        </div>
+        <div id="handoff-feed" class="handoff-list" aria-live="polite"></div>
+      </div>
+
+      <div class="bridge-card">
+        <div class="panel-heading">
+          <div>
+            <div class="eyebrow">~/.INTER-HARNESS/SPOOL</div>
+            <h3>Filas Spool &amp; Aprovações</h3>
+          </div>
+          <span id="spool-count" class="muted"></span>
+        </div>
+        <div id="spool-feed" class="handoff-list" aria-live="polite"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="usage-section" aria-label="Consumo de IA">
+    <div class="panel-heading">
+      <div>
+        <div class="eyebrow">OBSERVABILIDADE FEDERATION</div>
+        <h2>Uso de IA (Turnos Automatizados)</h2>
+      </div>
+      <span class="muted">Último retorno informado por plataforma</span>
+    </div>
+    <div id="usage-cards" class="usage-grid"></div>
+    <p class="usage-note">Tokens e cotas são medidas diferentes. Contadores de retomadas não são somados.</p>
+  </section>
+
+  <div class="roomline">
+    <span id="room"></span>
+    <span id="updated"></span>
+  </div>
+
+  <main>
+    <aside>
+      <div class="panel-heading">
+        <h2>Árvore causal</h2>
+        <button id="clear">Todos</button>
+      </div>
+      <p class="muted">Da tarefa original às revisões (.chat-room).</p>
+      <nav id="tree" aria-label="Turnos"></nav>
+    </aside>
+
+    <section class="conversation">
+      <div class="panel-heading">
+        <h2>Conversação Federation</h2>
+        <span id="count" class="muted"></span>
+      </div>
+      <div class="feed-tools">
+        <label class="search-label" for="search">Buscar na conversa</label>
+        <input id="search" type="search" placeholder="Agente, assunto ou identificador…">
+        <select id="signal-filter" aria-label="Filtrar tipo de turno">
+          <option value="">Todas as etapas</option>
+          <option value="RUN_TASK">Tarefas</option>
+          <option value="AUDIT_REQUEST">Revisões</option>
+          <option value="RETRY_DELTA">Novas tentativas</option>
+        </select>
+      </div>
+      <div id="feed" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <section id="inspector" hidden aria-label="Inspetor técnico" tabindex="-1">
+    <div class="panel-heading">
+      <div>
+        <div class="eyebrow">INSPETOR DE CANAL &amp; ARTEFATOS</div>
+        <h2 id="inspect-title"></h2>
+      </div>
+      <button id="close">Fechar</button>
+    </div>
+    <div id="tabs" role="tablist" aria-label="Artefatos">
+      <button role="tab" data-tab="report">Relatório</button>
+      <button role="tab" data-tab="envelope">Envelope enviado</button>
+      <button role="tab" data-tab="raw">Resposta bruta</button>
+      <button role="tab" data-tab="verification">Verificação</button>
+      <button role="tab" data-tab="jev">Decisão Jev</button>
+      <button role="tab" data-tab="provenance">Proveniência</button>
+    </div>
+    <div id="content" role="tabpanel"></div>
+  </section>
+
+  <footer>Somente leitura · Dados locais · Canal Único (`inter-harness/1` + `.chat-room`)</footer>
+</body>
+</html>

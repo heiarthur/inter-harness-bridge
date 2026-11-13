@@ -16,3 +16,6 @@ __pycache__/
 .pytest_cache/
 *.log
 *.egg-info/
+.chat-room/
+build/
+dist/

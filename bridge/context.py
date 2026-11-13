@@ -1,8 +1,9 @@
 import os
+import socket
 import subprocess
 from typing import Dict, Any, Optional
 
-DEFAULT_MACHINE = os.environ.get("COMPUTERNAME", "LAPTOP-2TVRKMK3")
+DEFAULT_MACHINE = os.environ.get("COMPUTERNAME") or socket.gethostname()
 
 
 def get_git_info(target_dir: Optional[str] = None) -> Dict[str, Any]:

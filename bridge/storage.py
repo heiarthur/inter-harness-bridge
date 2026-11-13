@@ -1,13 +1,54 @@
 import os
+import re
 import glob
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple
 
-from bridge.schema import is_expired
+from bridge.schema import is_expired, normalize_agent, SCHEMA_VERSION
 
 VAULT_PRIMARY = r"C:\Users\arthu\Obsidian Vault\Art2Brain"
 VAULT_JUNCTION = r"C:\Users\arthu\Vault\Art2Brain"
+
+CHANNEL_ROLES: Dict[str, Dict[str, Any]] = {
+    "arthur": {
+        "label": "Arthur",
+        "role": "Ordenação & Aprovação",
+        "kind": "human",
+        "tone": "#cbd5e1",
+        "status": "active",
+    },
+    "antigravity": {
+        "label": "Antigravity",
+        "role": "Harness Principal (Dia a Dia & Orquestração)",
+        "kind": "primary",
+        "tone": "#c4a7ff",
+        "status": "active",
+    },
+    "claude": {
+        "label": "Claude Code",
+        "role": "Dev, Gestão, Versionamento & Auditoria",
+        "kind": "peer",
+        "tone": "#ffba91",
+        "status": "rejoining",
+    },
+    "codex": {
+        "label": "Codex",
+        "role": "Dev, Revisão & Auditoria (alias cortex)",
+        "kind": "peer",
+        "tone": "#77d5be",
+        "status": "active",
+    },
+    "dsh": {
+        "label": "DeepSeek (DSH)",
+        "role": "API Baixo Custo & Observador",
+        "kind": "api",
+        "tone": "#8ab4ff",
+        "status": "active",
+    },
+}
+
 
 def get_vault_root() -> str:
     env_v = os.environ.get("INTER_HARNESS_VAULT_DIR")
@@ -15,11 +56,14 @@ def get_vault_root() -> str:
         return env_v
     return VAULT_PRIMARY if os.path.exists(VAULT_PRIMARY) else VAULT_JUNCTION
 
+
 def get_inbox_dir() -> str:
     return os.path.join(get_vault_root(), "00 - Inbox")
 
+
 def get_inbox_index_file() -> str:
     return os.path.join(get_inbox_dir(), "Inbox.md")
+
 
 def get_spool_dir() -> str:
     env_s = os.environ.get("INTER_HARNESS_SPOOL_DIR")
@@ -27,8 +71,10 @@ def get_spool_dir() -> str:
         return env_s
     return os.path.expanduser(r"~\.inter-harness\spool")
 
+
 def get_archive_dir() -> str:
     return os.path.join(get_spool_dir(), "archive")
+
 
 # Aliases mantidos para compatibilidade
 VAULT_ROOT = get_vault_root()
@@ -241,3 +287,228 @@ def read_spool_message(recipient: str, clear: bool = False, skip_expired: bool =
             return None
 
     return None
+
+
+def _parse_frontmatter(head: str) -> Dict[str, str]:
+    if not head.startswith("---"):
+        return {}
+    end = head.find("\n---", 3)
+    if end == -1:
+        return {}
+    meta: Dict[str, str] = {}
+    for line in head[3:end].splitlines():
+        if ":" not in line:
+            continue
+        key, val = line.split(":", 1)
+        meta[key.strip().lower()] = val.strip().strip("\"'")
+    return meta
+
+
+def _extract_handoff_meta(filepath: Path, inbox_root: Path) -> Dict[str, Any]:
+    """Extrai metadados resumidos de um arquivo Handoff_*.md no 00 - Inbox."""
+    rel_name = filepath.relative_to(inbox_root).as_posix()
+    stat = filepath.stat()
+    try:
+        with filepath.open("r", encoding="utf-8", errors="replace") as f:
+            head = f.read(4096)
+    except OSError:
+        head = ""
+
+    fm = _parse_frontmatter(head)
+    raw_sender = fm.get("origem") or fm.get("from") or ""
+    raw_receiver = fm.get("destino") or fm.get("to") or ""
+    action = (fm.get("action") or fm.get("acao") or "").upper()
+    status = fm.get("status") or ""
+    subject = ""
+    ts_iso = ""
+
+    m_pair = re.search(r"\*\*Origem\*\*\s*:\s*`([^`]+)`.*?Destino\*\*\s*:\s*`([^`]+)`", head)
+    if m_pair:
+        raw_sender = raw_sender or m_pair.group(1)
+        raw_receiver = raw_receiver or m_pair.group(2)
+
+    m_fname = re.match(r"^Handoff_([a-zA-Z0-9_\-\.]+?)_para_([a-zA-Z0-9_\-\.]+?)_", filepath.name)
+    if m_fname:
+        raw_sender = raw_sender or m_fname.group(1)
+        raw_receiver = raw_receiver or m_fname.group(2)
+
+    m_action = re.search(r"\*\*A[cç][aã]o Solicitada\*\*\s*:\s*`([^`]+)`", head)
+    if m_action and not action:
+        action = m_action.group(1).strip().upper()
+
+    m_status = re.search(r"\*\*Status Atual\*\*\s*:\s*(.+)", head)
+    if m_status and not status:
+        status = m_status.group(1).strip()
+
+    m_subj = re.search(r"\*\*Assunto\*\*\s*:\s*(.+)", head)
+    if m_subj:
+        subject = m_subj.group(1).strip()
+    if not subject:
+        for line in head.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("# "):
+                title = re.sub(r"^#\s*", "", stripped)
+                if not title.startswith("🤝 Handoff Agêntico"):
+                    subject = title
+                    break
+    if not subject and status:
+        subject = status[:140]
+    if not subject:
+        subject = filepath.stem
+
+    m_ts = re.search(r"(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2})", head)
+    if m_ts:
+        ts_iso = m_ts.group(1).replace(" ", "T")
+    elif m_fts := re.search(r"_(\d{8})_(\d{6})\.md$", filepath.name):
+        d, t = m_fts.group(1), m_fts.group(2)
+        ts_iso = f"{d[:4]}-{d[4:6]}-{d[6:8]}T{t[:2]}:{t[2:4]}:{t[4:6]}"
+    elif fm.get("data") or fm.get("date"):
+        ts_iso = (fm.get("data") or fm.get("date") or "") + "T00:00:00"
+    else:
+        ts_iso = datetime.fromtimestamp(stat.st_mtime).isoformat(timespec="seconds")
+
+    return {
+        "filename": filepath.name,
+        "rel_path": rel_name,
+        "vault_ref": f"00 - Inbox/{rel_name}",
+        "from_raw": raw_sender or "unknown",
+        "to_raw": raw_receiver or "unknown",
+        "from_agent": normalize_agent(raw_sender or "unknown"),
+        "to_agent": normalize_agent(raw_receiver or "unknown"),
+        "action": action or "HANDOFF",
+        "status": status or "registrado",
+        "subject": subject[:180],
+        "timestamp": ts_iso,
+        "size_bytes": stat.st_size,
+    }
+
+
+def resolve_handoff_file(relative_name: str) -> Optional[Path]:
+    """Resolve com segurança um arquivo Handoff_*.md dentro de 00 - Inbox/."""
+    if not relative_name or "\\" in relative_name or ".." in relative_name.split("/"):
+        return None
+    inbox_root = Path(get_inbox_dir()).resolve()
+    if not inbox_root.is_dir():
+        return None
+    candidate = (inbox_root / relative_name).resolve()
+    if not candidate.is_relative_to(inbox_root) or not candidate.is_file():
+        return None
+    if not candidate.name.startswith("Handoff_") or candidate.suffix.lower() != ".md":
+        return None
+    return candidate
+
+
+def list_bridge_activity(limit_handoffs: int = 40) -> Dict[str, Any]:
+    """Agrega topologia do canal único, handoffs em 00 - Inbox/ e filas/histórico de spool."""
+    inbox_root = Path(get_inbox_dir()).resolve()
+    spool_root = Path(get_spool_dir()).resolve()
+
+    all_handoffs = (
+        sorted(inbox_root.glob("Handoff_*.md"), key=lambda p: (p.stat().st_mtime, p.name), reverse=True)
+        if inbox_root.is_dir()
+        else []
+    )
+    handoffs = [_extract_handoff_meta(p, inbox_root) for p in all_handoffs[:limit_handoffs]]
+
+    spool_queues: Dict[str, int] = {}
+    recent_spool: List[Dict[str, Any]] = []
+    approvals: List[Dict[str, Any]] = []
+
+    if spool_root.is_dir():
+        for folder in sorted(spool_root.glob("inbox_*")):
+            if folder.is_dir():
+                agent_key = normalize_agent(folder.name.removeprefix("inbox_"))
+                count = len(list(folder.glob("*.json")))
+                spool_queues[agent_key] = spool_queues.get(agent_key, 0) + count
+
+        archive_path = spool_root / "archive"
+        if archive_path.is_dir():
+            arch_files = sorted(
+                archive_path.glob("*.json"),
+                key=lambda p: (p.stat().st_mtime, p.name),
+                reverse=True,
+            )[:25]
+            for fpath in arch_files:
+                try:
+                    data = json.loads(fpath.read_text(encoding="utf-8"))
+                    recent_spool.append({
+                        "id": data.get("id", fpath.stem),
+                        "from_agent": normalize_agent(data.get("from", {}).get("agent", "unknown")),
+                        "to_agent": normalize_agent(data.get("to", {}).get("agent", "unknown")),
+                        "action": data.get("action", "FYI"),
+                        "subject": data.get("subject", ""),
+                        "handoff": data.get("handoff", ""),
+                        "depth": data.get("depth", 0),
+                        "auto": bool(data.get("auto", False)),
+                        "expires_at": data.get("expires_at", ""),
+                        "expired": is_expired(data.get("expires_at", "")),
+                    })
+                except (OSError, json.JSONDecodeError, AttributeError):
+                    continue
+
+        approvals_dir = spool_root / "approvals"
+        if approvals_dir.is_dir():
+            app_files = sorted(
+                approvals_dir.glob("*.approved.json"),
+                key=lambda p: (p.stat().st_mtime, p.name),
+                reverse=True,
+            )[:15]
+            for fpath in app_files:
+                try:
+                    approvals.append(json.loads(fpath.read_text(encoding="utf-8")))
+                except (OSError, json.JSONDecodeError):
+                    continue
+
+    edge_counts: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for item in handoffs:
+        pair = (item["from_agent"], item["to_agent"])
+        slot = edge_counts.setdefault(pair, {"from": pair[0], "to": pair[1], "handoffs": 0, "spool": 0})
+        slot["handoffs"] += 1
+    for item in recent_spool:
+        pair = (item["from_agent"], item["to_agent"])
+        slot = edge_counts.setdefault(pair, {"from": pair[0], "to": pair[1], "handoffs": 0, "spool": 0})
+        slot["spool"] += 1
+
+    canonical_pairs = [
+        ("arthur", "antigravity", "ordenacao"),
+        ("antigravity", "claude", "dev_auditoria"),
+        ("claude", "antigravity", "retorno_auditoria"),
+        ("antigravity", "codex", "dev_auditoria"),
+        ("codex", "antigravity", "retorno_auditoria"),
+        ("antigravity", "dsh", "api_batch"),
+        ("dsh", "antigravity", "batch_done"),
+    ]
+    for src, dst, kind in canonical_pairs:
+        slot = edge_counts.setdefault((src, dst), {"from": src, "to": dst, "handoffs": 0, "spool": 0})
+        slot["kind"] = kind
+
+    edges = [
+        {**v, "total": v["handoffs"] + v["spool"], "kind": v.get("kind", "observed")}
+        for v in edge_counts.values()
+        if v["from"] in CHANNEL_ROLES and v["to"] in CHANNEL_ROLES
+    ]
+    edges.sort(key=lambda e: (-e["total"], e["from"], e["to"]))
+
+    nodes = [
+        {
+            "id": agent_id,
+            **info,
+            "pending_spool": spool_queues.get(agent_id, 0),
+            "sent_recent": sum(1 for h in handoffs if h["from_agent"] == agent_id),
+            "received_recent": sum(1 for h in handoffs if h["to_agent"] == agent_id),
+        }
+        for agent_id, info in CHANNEL_ROLES.items()
+    ]
+
+    return {
+        "schema": SCHEMA_VERSION,
+        "nodes": nodes,
+        "edges": edges,
+        "handoffs": handoffs,
+        "total_handoffs": len(all_handoffs),
+        "spool_queues": spool_queues,
+        "recent_spool": recent_spool,
+        "approvals": approvals,
+        "inbox_dir": str(inbox_root),
+        "spool_dir": str(spool_root),
+    }

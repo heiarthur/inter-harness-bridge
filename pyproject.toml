@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "inter-harness-bridge"
 version = "1.0.0"
-description = "Inter-Harness Communication Bridge (Antigravity <-> Claude Code <-> External) under inter-harness/1 protocol"
+description = "Canal Unico Inter-Harness (Antigravity <-> Claude Code <-> Codex <-> DSH) sob inter-harness/1 e Federation Bus"
 authors = [
     { name = "Arthur", email = "arthur@automatu.com.br" }
 ]
@@ -16,4 +16,13 @@ dependencies = []
 [project.scripts]
 bridge = "bridge.cli:main"
 comunique-claude = "bridge.cli:main"
+comunique-codex = "bridge.cli:main"
 comunique-antigravity = "bridge.cli:main"
+war-room = "bridge.cli:viewer_main"
+fed = "federation.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["bridge*", "federation*"]
+
+[tool.setuptools.package-data]
+federation = ["web/*"]

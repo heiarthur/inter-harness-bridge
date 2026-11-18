@@ -121,9 +121,20 @@ class AntigravityAdapter(HarnessAdapter):
 class CodexAdapter(HarnessAdapter):
     def command(self, s, plan):
         cmd = ['codex', "exec"]
-        if s["last_active"]:
+        if plan and s["last_active"]:
             cmd += ["resume", s["session_uuid"]]
-        cmd += ["--ignore-user-config", "-c", 'approval_policy="never"', "-c", 'sandbox_mode="' + ("read-only" if plan else "workspace-write") + '"']
+            cmd += ["--ignore-user-config", "-c", 'approval_policy="never"', "-c", 'sandbox_mode="read-only"']
+        elif plan:
+            cmd += ["--ignore-user-config", "-s", "read-only", "-c", 'approval_policy="never"', "-c", 'sandbox_mode="read-only"']
+        else:
+            # Start writes fresh so earlier planning context is not carried into implementation.
+            # `codex exec resume` does not accept the explicit `-s` option.
+            cmd += ["--ignore-user-config", "-s", "workspace-write", "-c", 'approval_policy="never"', "-c", 'sandbox_mode="workspace-write"']
+        if os.name == "nt":
+            # --ignore-user-config also drops Windows sandbox selection. Without a ready
+            # backend, exec can downgrade workspace-write to read-only and reject commands.
+            # Prefer native MXC when supported; managed requirements and legacy fallback apply.
+            cmd += ["-c", "features.prefer_mxc=true"]
         return cmd + ["--json", "-"]
 
     def decode(self, text):

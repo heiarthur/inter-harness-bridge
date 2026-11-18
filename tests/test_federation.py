@@ -124,9 +124,30 @@ def test_adapters_actual_flags():
     assert '--conversation' in AntigravityAdapter().command(s, True)
     assert 'resume' in CodexAdapter().command(s, True)
     assert 'sandbox_mode="read-only"' in CodexAdapter().command(s, True)
+    assert 'resume' not in CodexAdapter().command(s, False)
+    assert 'workspace-write' in CodexAdapter().command(s, False)
     assert '--permission-mode' in DeepSeekAdapter().command(s, True)
     with pytest.raises(ValueError, match='observer'):
         DeepSeekAdapter().command(s, False)
+
+
+@pytest.mark.parametrize('platform', ['nt', 'posix'])
+@pytest.mark.parametrize('plan', [True, False])
+@pytest.mark.parametrize('last_active', [None, 'previous-turn'])
+def test_codex_sandbox_selection_preserves_turn_authority(platform, plan, last_active):
+    session = dict(session_uuid=str(uuid.uuid4()), last_active=last_active)
+    with patch('federation.harness_runners.os.name', platform):
+        command = CodexAdapter().command(session, plan)
+    assert ('features.prefer_mxc=true' in command) == (platform == 'nt')
+    assert 'approval_policy="never"' in command
+    assert '--ignore-user-config' in command
+    expected = 'read-only' if plan else 'workspace-write'
+    assert f'sandbox_mode="{expected}"' in command
+    assert ('resume' in command) == bool(plan and last_active)
+    if 'resume' not in command:
+        assert command[command.index('-s') + 1] == expected
+    assert not any('bypass' in arg or 'danger-full-access' in arg for arg in command)
+    assert command[-2:] == ['--json', '-']
 
 def test_antigravity_prompt_attached_without_shell():
     prompt = 'Review "quoted" content & $(never execute)\nSecond line'

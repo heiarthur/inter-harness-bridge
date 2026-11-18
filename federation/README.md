@@ -30,7 +30,23 @@ Write execution requires linked-worktree isolation, preserves pre-existing tests
 
 ## Sessions and authority
 
-Claude uses `-p --session-id UUID` then `--resume UUID`, with `--permission-mode plan|acceptEdits --permission-prompts none`. Antigravity uses `-p --mode plan|accept-edits`, captures the actual conversation ID and resumes it. Codex uses `exec --json` and `exec resume UUID --json`, sends prompts on stdin and explicitly sets read-only/workspace-write plus approval_policy=never. Codex JSONL is decoded separately. No bypass-permissions flags are used. DSH selection pauses for human review.
+Claude uses `-p --session-id UUID` then `--resume UUID`, with `--permission-mode plan|acceptEdits --permission-prompts none`. Antigravity uses `-p --mode plan|accept-edits`, captures the actual conversation ID and resumes it. Codex sends prompts on stdin with `exec --json`, starts a fresh session for every write turn, and resumes previous sessions only for planning with `exec resume UUID --json`. It explicitly sets read-only/workspace-write plus approval_policy=never. Codex JSONL is decoded separately. No bypass-permissions flags are used. DSH selection pauses for human review.
+
+
+### Windows Codex sandbox
+
+The adapter intentionally uses `--ignore-user-config`, which also omits the user's Windows sandbox selection. On Windows it therefore passes `-c features.prefer_mxc=true` for new and resumed sessions. This selects native MXC when supported by the device and policy; otherwise Codex retains its legacy sandbox selection/setup flow. It does not disable the sandbox, bypass managed requirements, grant network access, or change the requested read/write mode. Older CLI releases must support this feature; the live regression was verified on `0.167.0-alpha.4.1`.
+
+A successful process exit or `-s workspace-write` argument alone is not proof of writable tools. On the affected host, an unprovisioned legacy backend produced effective `read-only` instructions and `CreateProcess ... blocked by policy`, even in a fresh write session. The same binary and command with `features.prefer_mxc=true` successfully ran `git status` in the linked worktree and created/read an ignored probe file. The common `.git` directory outside the worktree was not the cause of those read/execute failures; Git mutations remain subject to their own permissions.
+
+Check the exact binary selected by `FED_CODEX_BIN` / PATH, then test without a model call:
+
+```powershell
+codex -c windows.sandbox=mxc sandbox --include-managed-config --permission-profile :workspace -- cmd.exe /d /c echo MXC_OK
+codex doctor --json
+```
+
+If MXC is unavailable or prohibited, use the administrator-approved legacy provisioning described in the [official Windows sandbox guide](https://learn.chatgpt.com/docs/windows/windows-sandbox). Do not infer a restrictive cloud policy merely from the doctor's generic `including cloud-managed policy` configuration-scope label. Check the effective permission instructions and actual diagnostic findings. An already running federation daemon must be restarted to load adapter changes; a new `fed step` loads them immediately.
 
 No merge, deploy, push or automatic publication is implemented. Planning restrictions rely on each harness's native permission enforcement. A worktree isolates repository changes, **not operating-system credentials, network or arbitrary shell access**. This is a coordinator for trusted local operators and cooperative harnesses, not an OS sandbox against a hostile process running as the same user. In particular the room files must not be treated as a cross-user authentication mechanism.
 

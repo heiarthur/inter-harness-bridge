@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "inter-harness-bridge"
 version = "1.0.0"
-description = "Canal Unico Inter-Harness (Antigravity <-> Claude Code <-> Codex <-> DSH) sob inter-harness/1 e Federation Bus"
+description = "Local multi-agent coordination protocol (inter-harness/1), Federation Bus, and War Room UI for Claude Code, Codex, and Antigravity"
+license = { text = "MIT" }
 authors = [
     { name = "Arthur", email = "arthur@automatu.com.br" }
 ]

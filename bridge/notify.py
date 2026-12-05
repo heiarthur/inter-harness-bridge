@@ -5,8 +5,6 @@ import urllib.parse
 import subprocess
 from typing import Dict, Any, Optional
 
-DEFAULT_ARTHUR_CHAT_ID = "8120954626"
-
 
 def play_audio_chime() -> None:
     """Emite um bipe suave padrão do sistema Windows sem bloquear a execução."""
@@ -78,7 +76,9 @@ def send_telegram_push(message_data: Dict[str, Any]) -> bool:
     if not token:
         return False
 
-    chat_id = os.environ.get("TELEGRAM_ARTHUR_CHAT_ID", DEFAULT_ARTHUR_CHAT_ID)
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID") or os.environ.get("TELEGRAM_ARTHUR_CHAT_ID")
+    if not chat_id:
+        return False
 
     sender = message_data.get("from", {}).get("agent", "agente")
     recipient = message_data.get("to", {}).get("agent", "agente")

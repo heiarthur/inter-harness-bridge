@@ -8,8 +8,8 @@ from typing import Dict, Any, List, Optional, Tuple
 
 from bridge.schema import is_expired, normalize_agent, SCHEMA_VERSION
 
-VAULT_PRIMARY = r"C:\Users\arthu\Obsidian Vault\Art2Brain"
-VAULT_JUNCTION = r"C:\Users\arthu\Vault\Art2Brain"
+VAULT_PRIMARY = str(Path.home() / "Obsidian Vault" / "Art2Brain")
+VAULT_JUNCTION = str(Path.home() / "Vault" / "Art2Brain")
 
 CHANNEL_ROLES: Dict[str, Dict[str, Any]] = {
     "arthur": {
@@ -35,7 +35,7 @@ CHANNEL_ROLES: Dict[str, Dict[str, Any]] = {
     },
     "codex": {
         "label": "Codex",
-        "role": "Dev, Revisão & Auditoria (alias cortex)",
+        "role": "Dev, Revisão & Auditoria",
         "kind": "peer",
         "tone": "#77d5be",
         "status": "active",
